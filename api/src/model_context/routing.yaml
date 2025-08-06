@@ -1,0 +1,9 @@
+routing_policies:
+  - task_type: summarization
+    preferred_provider: ollama
+    fallback_providers:
+      - ollama
+  - task_type: finalization
+    preferred_provider: ollama
+    fallback_providers:
+      - ollama

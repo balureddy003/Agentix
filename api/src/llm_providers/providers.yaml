@@ -1,0 +1,14 @@
+providers:
+  - name: openai
+    type: openai
+    api_base: https://api.openai.com/v1
+    api_key: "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"
+    models:
+      - gpt-3.5-turbo
+      - gpt-4
+  - name: ollama
+    type: ollama
+    api_base: http://localhost:11434/v1
+    api_key: "sk-xxxx"
+    models:
+      - mistral

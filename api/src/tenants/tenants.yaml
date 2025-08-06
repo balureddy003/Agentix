@@ -1,0 +1,5 @@
+tenants:
+  - name: tenantA
+    environments: ["dev", "test", "prod"]
+    api_keys: ["tenantA-dev-key"]
+    roles: ["admin", "user"]

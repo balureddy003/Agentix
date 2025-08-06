@@ -1,0 +1,23 @@
+{
+  "workflow_name": "sample_workflow",
+  "steps": [
+    {
+      "name": "step_1",
+      "type": "agent",
+      "action": "summarize_text",
+      "input": "Summarize this input"
+    },
+    {
+      "name": "step_2",
+      "type": "tool",
+      "action": "external_api_call",
+      "input": "Fetch data for {{summary_result}}"
+    },
+    {
+      "name": "step_3",
+      "type": "agent",
+      "action": "final_response",
+      "input": "Finalize response for {{summary_result}}"
+    }
+  ]
+}
