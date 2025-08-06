@@ -21,7 +21,7 @@ async def invoke_llm_with_fallback(preferred_provider: str, fallback_providers: 
         headers = {"Authorization": f"Bearer {provider.api_key}"} if provider.api_key else {}
 
         try:
-            async with httpx.AsyncClient(timeout=10) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
                 response = await client.post(url, headers=headers, json=payload)
                 print(f"[DEBUG] Provider '{provider_name}' responded with status {response.status_code}")
                 print(f"[DEBUG] Response Body: {response.text}")

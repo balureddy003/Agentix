@@ -1,0 +1,9 @@
+contexts:
+  - tenant: "tenantA"
+    variables:
+      company_name: "Acme Corp"
+      customer_segment: "Enterprise"
+      preferred_language: "en"
+      support_contact: "support@acmecorp.com"
+      brand_tone: "friendly"
+      timezone: "UTC+0"

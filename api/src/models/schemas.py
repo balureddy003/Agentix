@@ -38,3 +38,14 @@ class ExecutionTrace(Document):
     steps_executed: List[dict]
     status: str  # e.g., "success", "failed", "in_progress"
     timestamp: datetime
+
+class ContextData(Document):
+    tenant: str
+    variables: dict[str, str]
+    updated_at: datetime
+
+class WorkflowDefinition(Document):
+    name: str
+    steps: List[dict]
+    description: Optional[str] = None
+    created_at: datetime

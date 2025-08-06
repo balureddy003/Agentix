@@ -1,3 +1,4 @@
+from datetime import datetime
 import yaml
 from models.schemas import Provider, RoutingPolicy, Tenant
 
@@ -61,3 +62,59 @@ async def seed_data():
             await existing.set(t)
         else:
             await Tenant(**t).insert()
+
+    # Context Data
+    from models.schemas import ContextData
+
+    with open("src/context_data/context.yaml") as f:
+        context_data_entries = yaml.safe_load(f)["contexts"]
+    existing_contexts = await ContextData.find_all().to_list()
+    existing_context_keys = {c.tenant for c in existing_contexts}
+    new_context_keys = {c["tenant"] for c in context_data_entries}
+
+    # Delete removed context entries
+    for context in existing_contexts:
+        if context.tenant not in new_context_keys:
+            await context.delete()
+
+    # Insert or Update context entries
+    for c in context_data_entries:
+        existing = await ContextData.find_one(ContextData.tenant == c["tenant"])
+        context_payload = {
+            "tenant": c["tenant"],
+            "variables": c["variables"],
+            "updated_at": datetime.utcnow()
+        }
+        if existing:
+            await existing.set(context_payload)
+        else:
+            await ContextData(**context_payload).insert()
+
+    # Workflow Definitions
+    from models.schemas import WorkflowDefinition
+
+    with open("src/workflow_service/workflow_templates/conditional_workflow.yaml") as f:
+        workflow_definitions_data = yaml.safe_load(f)["workflow_definitions"]
+    existing_workflows = await WorkflowDefinition.find_all().to_list()
+    existing_workflow_names = {w.name for w in existing_workflows}
+    new_workflow_names = {w["name"] for w in workflow_definitions_data}
+
+    # Delete removed workflow definitions
+    for workflow in existing_workflows:
+        if workflow.name not in new_workflow_names:
+            await workflow.delete()
+
+    # Insert or Update workflow definitions
+    for w in workflow_definitions_data:
+        existing = await WorkflowDefinition.find_one(WorkflowDefinition.name == w["name"])
+        workflow_payload = {
+            "name": w["name"],
+            "steps": w["steps"],
+            "updated_at": datetime.utcnow()
+        }
+        if existing:
+            workflow_payload["created_at"] = existing.created_at
+            await existing.set(workflow_payload)
+        else:
+            workflow_payload["created_at"] = datetime.utcnow()
+            await WorkflowDefinition(**workflow_payload).insert()
