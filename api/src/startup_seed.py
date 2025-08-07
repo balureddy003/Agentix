@@ -109,7 +109,10 @@ async def seed_data():
         existing = await WorkflowDefinition.find_one(WorkflowDefinition.name == w["name"])
         workflow_payload = {
             "name": w["name"],
+            "description": w.get("description", "Default Description"),
             "steps": w["steps"],
+            "created_by": w.get("created_by", "system"),
+            "updated_by": w.get("updated_by", "system"),
             "updated_at": datetime.utcnow()
         }
         if existing:

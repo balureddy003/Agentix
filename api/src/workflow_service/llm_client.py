@@ -7,7 +7,7 @@ async def invoke_llm(input_text: str, task_type: str = None, tenant: str = None,
         "model": "mistral",
         "messages": [{"role": "user", "content": input_text}],
         "task_type": task_type,
-        "tenant": tenant or "",
+        "tenant": tenant if tenant is not None else "",
         "input_text": input_text
     }
 

@@ -1,13 +1,7 @@
+# File: orchestrator.py
+
 from .workflow_state import WorkflowState
 from .registry import AGENT_REGISTRY, TOOL_REGISTRY
-def get_next_step(steps, current_step_name):
-    found = False
-    for step in steps:
-        if found:
-            return step
-        if step.get("name") == current_step_name:
-            found = True
-    return None
 from utils.context_utils import resolve_placeholders
 from typing import Dict, Any, List
 from dataclasses import dataclass, field
@@ -15,21 +9,51 @@ import traceback
 import logging
 import re
 from utils.context_provider import inject_context_variables
+from utils.expression_evaluator import safe_eval
+from models.schemas import WorkflowExecutionLog
+from rag.context_graph import ContextGraphManager
 
 logger = logging.getLogger("workflow_orchestrator")
 
+# [1] LangGraph DAG Execution using run_langgraph_dag
+from dag.langgraph_dag import run_langgraph_dag
 
+async def execute_workflow_with_langgraph(workflow_definition: dict, state: WorkflowState):
+    input_text = state.variables.get("input_text", "Default input")
+    try:
+        dag_result = await run_langgraph_dag(input_text)
+        state.variables["dag_result"] = dag_result
+        state.variables["summary_result"] = dag_result.get("summary", "No summary")
+        state.steps_executed.append({
+            "step": "langgraph_dag",
+            "type": "dag",
+            "action": "run_langgraph_dag",
+            "result": dag_result
+        })
+    except Exception as e:
+        print(f"[ERROR] LangGraph DAG execution failed: {e}")
+        state.variables["dag_result"] = f"Error: {str(e)}"
+        state.variables["summary_result"] = f"Error: {str(e)}"
+    return state
+
+def get_next_step(steps: list, current_step_name: str) -> dict:
+    found_current = False
+    for step in steps:
+        if found_current:
+            return step
+        if step.get("name") == current_step_name:
+            found_current = True
+    return None
 
 async def execute_step(state: WorkflowState, step_config: dict) -> WorkflowState:
     step_name = step_config.get("name", "Unnamed Step")
     print(f"[Orchestrator] Processing step config: {step_config}")
-    # Inject context variables dynamically from context providers if not already injected
+
     if not state.variables.get("_context_injected", False):
         state.variables = await inject_context_variables(state.variables)
-        # Ensure tenant is present in variables after injection
-        if "tenant" not in state.variables:
-            state.variables["tenant"] = None
+        state.variables.setdefault("tenant", None)
         state.variables["_context_injected"] = True
+
     step_type = step_config.get("type")
     action = step_config.get("action")
     condition = step_config.get("condition")
@@ -37,17 +61,14 @@ async def execute_step(state: WorkflowState, step_config: dict) -> WorkflowState
     retry_backoff = step_config.get("retry_backoff", 0)
     input_data = step_config.get("input")
 
-    # Enhanced Placeholder Resolution including last_step_result and steps_executed
     variables_with_context = dict(state.variables)
     variables_with_context["last_step_result"] = state.variables.get("last_step_result", {})
     variables_with_context["steps_executed"] = state.steps_executed
 
-    # Conditional Execution
     if condition:
         condition_str = resolve_placeholders(condition, variables_with_context)
         try:
-            # Safe eval with variables_with_context as locals
-            if not eval(condition_str, {"__builtins__": None}, variables_with_context):
+            if not safe_eval(condition_str, variables_with_context):
                 print(f"[Orchestrator] Skipping step '{step_name}' due to condition: {condition_str}")
                 return state
         except Exception as e:
@@ -56,34 +77,38 @@ async def execute_step(state: WorkflowState, step_config: dict) -> WorkflowState
 
     input_data = resolve_placeholders(input_data, variables_with_context)
 
+    if step_config.get("use_context_graph", False):
+        context_graph = ContextGraphManager(tenant=state.variables.get("tenant"))
+        input_data = await context_graph.enrich_input_with_context(input_data)
+
+    if state.variables.get("_context_graph_enabled"):
+        state.variables.setdefault("context_graph_trace", []).append({
+            "step": step_name,
+            "input": input_data,
+            "action": action
+        })
+
     print(f"[Orchestrator] Executing step: {step_name} | Type: {step_type} | Action: {action} | Input: {input_data}")
 
     attempt = 0
     while attempt <= retry_count:
         try:
             result = None
+            tenant = state.variables.get("tenant")
             if step_type == "agent":
-                if action not in AGENT_REGISTRY:
-                    raise ValueError(f"Action '{action}' not found in dynamic AGENT_REGISTRY")
-                tenant = state.variables.get("tenant")
-                if tenant is not None:
-                    result = await AGENT_REGISTRY[action](input_data, state.variables, tenant=tenant)
-                else:
-                    result = await AGENT_REGISTRY[action](input_data, state.variables)
+                assert action in AGENT_REGISTRY, f"Agent action '{action}' not found."
+                result = await AGENT_REGISTRY[action](input_data, state.variables, tenant=tenant)
             elif step_type == "tool":
-                if action not in TOOL_REGISTRY:
-                    raise ValueError(f"Action '{action}' not found in dynamic TOOL_REGISTRY")
-                tenant = state.variables.get("tenant")
-                if tenant is not None:
-                    result = await TOOL_REGISTRY[action](input_data, state.variables, tenant=tenant)
-                else:
-                    result = await TOOL_REGISTRY[action](input_data, state.variables)
+                assert action in TOOL_REGISTRY, f"Tool action '{action}' not found."
+                result = await TOOL_REGISTRY[action](input_data, state.variables, tenant=tenant)
             else:
                 raise ValueError(f"Unsupported step type: {step_type}")
 
+            if state.variables.get("_context_graph_enabled"):
+                state.variables["context_graph_trace"][-1]["output"] = result
+
             print(f"[Orchestrator] Step '{step_name}' executed successfully with result: {result}")
 
-            # Update dynamic variables for placeholder resolution
             if isinstance(result, dict):
                 state.variables.update(result)
                 if "summary_result" not in state.variables and "summary" in result:
@@ -99,16 +124,10 @@ async def execute_step(state: WorkflowState, step_config: dict) -> WorkflowState
             })
 
             state.variables["last_step_result"] = result if isinstance(result, dict) else {"value": result}
-
-            # Ensure tenant value is retained after update
-            if "tenant" in state.variables:
-                tenant = state.variables["tenant"]
-                state.variables["tenant"] = tenant
-
-            break  # Success, exit retry loop
+            break
 
         except Exception as e:
-            error_message = str(e) if str(e) else "Unknown Error occurred"
+            error_message = str(e) or "Unknown error"
             print(f"[ERROR] Failed during step execution | Step: {step_config} | Error: {error_message}")
             print(traceback.format_exc())
             attempt += 1
@@ -120,15 +139,13 @@ async def execute_step(state: WorkflowState, step_config: dict) -> WorkflowState
                     "result": f"Error: {error_message}"
                 })
             else:
-                print(f"[Orchestrator] Retrying step '{step_name}' (Attempt {attempt}/{retry_count}) after {retry_backoff}s backoff.")
                 import asyncio
                 await asyncio.sleep(retry_backoff)
 
-    # Handle conditional next_step based on condition
     if "condition" in step_config:
         condition_str = resolve_placeholders(step_config["condition"], variables_with_context)
         try:
-            condition_result = eval(condition_str, {"__builtins__": None}, variables_with_context)
+            condition_result = safe_eval(condition_str, variables_with_context)
             next_step_key = "on_true" if condition_result else "on_false"
             next_step_name = step_config.get(next_step_key)
             if next_step_name:
@@ -146,46 +163,48 @@ def aggregate_final_result(state: WorkflowState) -> Dict[str, Any]:
     }
 
     aggregated_actions = {}
-
     for step in state.steps_executed:
         result = step.get("result")
         action_key = step.get("action")
         if isinstance(result, str) and result.startswith("Error:"):
             summary["status"] = "failed"
-
         if action_key:
             if action_key not in aggregated_actions:
                 aggregated_actions[action_key] = result
             else:
                 existing = aggregated_actions[action_key]
-                if isinstance(existing, list):
-                    existing.append(result)
-                else:
-                    aggregated_actions[action_key] = [existing, result]
+                aggregated_actions[action_key] = existing + [result] if isinstance(existing, list) else [existing, result]
 
     summary["response"].update(aggregated_actions)
     summary["response"]["step_results"] = state.steps_executed
+
+    if "_context_graph_enabled" in state.variables:
+        summary["response"]["context_graph_trace"] = state.variables.get("context_graph_trace", [])
+
     return summary
 
-
-# New function to execute the entire workflow
 async def execute_workflow(state: WorkflowState, workflow_definition: dict) -> WorkflowState:
     steps = workflow_definition.get("steps", [])
     step_pointer = steps[0] if steps else None
 
+    if workflow_definition.get("context_graph_enabled", False):
+        state.variables["_context_graph_enabled"] = True
+
     while step_pointer:
         state = await execute_step(state, step_pointer)
-        # Ensure last_step_result includes a status attribute
-        if "last_step_result" in state.variables and isinstance(state.variables["last_step_result"], dict):
-            if "status" not in state.variables["last_step_result"]:
-                state.variables["last_step_result"]["status"] = "success"
+        state.variables.setdefault("last_step_result", {}).setdefault("status", "success")
 
-        # Check if conditional branching sets the next_step dynamically
-        next_step_name = state.variables.get("next_step")
-        if next_step_name:
-            step_pointer = next((s for s in steps if s["name"] == next_step_name), None)
-            state.variables.pop("next_step", None)
-        else:
-            step_pointer = get_next_step(steps, step_pointer.get("name"))
+        next_step_name = state.variables.pop("next_step", None)
+        step_pointer = next((s for s in steps if s["name"] == next_step_name), None) if next_step_name else get_next_step(steps, step_pointer.get("name"))
+
+    try:
+        await WorkflowExecutionLog(
+            session_id=state.session_id,
+            tenant=state.variables.get("tenant"),
+            variables=state.variables,
+            steps_executed=state.steps_executed
+        ).insert()
+    except Exception as e:
+        print(f"[ERROR] Failed to save workflow execution log: {e}")
 
     return state
